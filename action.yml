@@ -1,0 +1,77 @@
+name: Laravel N+1 CI
+description: Report Eloquent N+1 queries found while your Laravel test suite ran, as a pull request comment and job summary.
+author: eloysium
+branding:
+  icon: database
+  color: red
+
+inputs:
+  report-dir:
+    description: Directory the test suite wrote its N+1 reports to (relative to the working directory).
+    required: false
+    default: build/n1-ci
+  comment:
+    description: Post or update a comment on the pull request.
+    required: false
+    default: 'true'
+  fail-on-violations:
+    description: Fail the job when any N+1 query was detected.
+    required: false
+    default: 'false'
+  github-token:
+    description: Token used to comment on the pull request. Needs pull-requests write permission.
+    required: false
+    default: ${{ github.token }}
+
+runs:
+  using: composite
+  steps:
+    - name: Render N+1 report
+      shell: bash
+      env:
+        REPORT_DIR: ${{ inputs.report-dir }}
+        REPORT_FILE: ${{ runner.temp }}/laravel-n1-ci.md
+        # Link to the PR head commit, not the temporary merge commit.
+        N1CI_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      run: |
+        if ! php vendor/bin/n1-ci report --dir="$REPORT_DIR" --format=markdown > "$REPORT_FILE"; then
+          echo "::error title=laravel-n1-ci::No N+1 report found in '$REPORT_DIR'. Run the test suite with N1_CI=true before this step."
+          exit 1
+        fi
+        cat "$REPORT_FILE" >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Comment on pull request
+      if: inputs.comment == 'true' && github.event.pull_request.number
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        REPO: ${{ github.repository }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        REPORT_FILE: ${{ runner.temp }}/laravel-n1-ci.md
+      run: |
+        marker='<!-- laravel-n1-ci -->'
+        payload="$(jq --raw-input --slurp '{body: .}' "$REPORT_FILE")"
+
+        comment_id="$(gh api --paginate "repos/$REPO/issues/$PR_NUMBER/comments" \
+          --jq ".[] | select(.body | contains(\"$marker\")) | .id" | head -n 1)"
+
+        if [ -n "$comment_id" ]; then
+          request=(--method PATCH "repos/$REPO/issues/comments/$comment_id")
+        else
+          request=(--method POST "repos/$REPO/issues/$PR_NUMBER/comments")
+        fi
+
+        if ! printf '%s' "$payload" | gh api "${request[@]}" --input - > /dev/null; then
+          echo "::warning title=laravel-n1-ci::Could not comment on the pull request. Grant 'pull-requests: write' (pull requests from forks get a read-only token)."
+        fi
+
+    - name: Check for N+1 queries
+      if: inputs.fail-on-violations == 'true'
+      shell: bash
+      env:
+        REPORT_DIR: ${{ inputs.report-dir }}
+      run: |
+        if ! php vendor/bin/n1-ci report --dir="$REPORT_DIR" --format=text --fail-on-violations; then
+          echo "::error title=laravel-n1-ci::N+1 queries detected. See the report above or the pull request comment."
+          exit 1
+        fi

@@ -1,0 +1,38 @@
+# .github/workflows/tests.yml in your Laravel application
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+      pull-requests: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          coverage: none
+
+      - run: composer install --no-interaction --prefer-dist --no-progress
+
+      - run: cp .env.example .env && php artisan key:generate
+
+      - name: Run tests
+        run: php artisan test
+        env:
+          N1_CI: true
+
+      - name: Report N+1 queries
+        if: always()
+        uses: eloysium/laravel-n1-ci@v1
+        with:
+          fail-on-violations: false

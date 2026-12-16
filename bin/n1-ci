@@ -1,0 +1,86 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+use Eloysium\N1Ci\Report;
+
+$autoloaders = [
+    $GLOBALS['_composer_autoload_path'] ?? null,  // Composer >= 2.2 bin proxy
+    __DIR__.'/../vendor/autoload.php',             // this repository
+    __DIR__.'/../../../autoload.php',              // installed as vendor/eloysium/laravel-n1-ci
+];
+
+foreach ($autoloaders as $autoloader) {
+    if ($autoloader !== null && is_file($autoloader)) {
+        require $autoloader;
+        break;
+    }
+}
+
+if (! class_exists(Report::class)) {
+    fwrite(STDERR, "n1-ci: could not find Composer's autoloader. Run composer install first.\n");
+    exit(2);
+}
+
+$usage = <<<'TXT'
+Usage: n1-ci report [--dir=build/n1-ci] [--format=markdown|text|json] [--fail-on-violations]
+
+Merges the JSON reports written while the test suite ran with N1_CI=true.
+
+Exit codes:
+  0  report rendered (or no violations)
+  1  violations found and --fail-on-violations was given
+  2  report directory missing or empty
+  3  invalid arguments
+
+TXT;
+
+$args = array_slice($argv, 1);
+
+if (in_array('--help', $args, true) || in_array('-h', $args, true)) {
+    fwrite(STDOUT, $usage);
+    exit(0);
+}
+
+if (array_shift($args) !== 'report') {
+    fwrite(STDERR, $usage);
+    exit(3);
+}
+
+$dir = 'build/n1-ci';
+$format = 'markdown';
+$failOnViolations = false;
+
+foreach ($args as $arg) {
+    if ($arg === '--fail-on-violations') {
+        $failOnViolations = true;
+    } elseif (str_starts_with($arg, '--dir=')) {
+        $dir = substr($arg, 6);
+    } elseif (str_starts_with($arg, '--format=')) {
+        $format = substr($arg, 9);
+    } else {
+        fwrite(STDERR, "n1-ci: unknown option \"{$arg}\"\n\n".$usage);
+        exit(3);
+    }
+}
+
+if (! in_array($format, ['markdown', 'text', 'json'], true)) {
+    fwrite(STDERR, "n1-ci: unknown format \"{$format}\". Use markdown, text or json.\n");
+    exit(3);
+}
+
+try {
+    $report = Report::fromDirectory($dir);
+} catch (InvalidArgumentException $e) {
+    fwrite(STDERR, 'n1-ci: '.$e->getMessage()."\n");
+    exit(2);
+}
+
+fwrite(STDOUT, match ($format) {
+    'markdown' => $report->toMarkdown(getenv()),
+    'text' => $report->toText(),
+    'json' => $report->toJson(),
+});
+
+exit($failOnViolations && $report->hasViolations() ? 1 : 0);
